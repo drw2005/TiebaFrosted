@@ -257,6 +257,37 @@ void main() {
     expect(_pager(tester).page, 0);
   });
 
+  testWidgets('拖拽时关闭 PageView 整页吸附，手指未松开前不会被弹簧拉回', (
+    tester,
+  ) async {
+    await _pumpViewer(tester, images: _threeImages);
+    final pageView = tester.widget<PageView>(find.byType(PageView).last);
+    expect(pageView.pageSnapping, isFalse, reason: 'PageView 不应再叠 PageScrollPhysics');
+    expect(pageView.physics, const TypeMatcher<NeverScrollableScrollPhysics>());
+
+    final controller = _pager(tester);
+    final center = tester.getCenter(find.byType(InteractiveViewer).last);
+
+    // 按住横向拖出 0.2 屏宽（80 / 400），此时手指还没松开。
+    final gesture = await tester.startGesture(center);
+    await gesture.moveBy(const Offset(-80, 0));
+    await tester.pump();
+    expect(controller.page, closeTo(0.2, 0.01));
+
+    // 手指保持不动 300ms：默认的 PageScrollPhysics 会在每次 jumpTo 的
+    // goBallistic(0) 里起一个吸回最近整页（0）的弹簧，把页面拽回去。
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      controller.page,
+      closeTo(0.2, 0.01),
+      reason: '拖拽过程中不能被整页吸附拉回，否则手指会和弹簧抢位置',
+    );
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(controller.page, 1, reason: '松手后仍按自定义阈值翻到下一张');
+  });
+
   testWidgets('按传入顺序连翻，初始页落在点开的那张', (tester) async {
     await _pumpViewer(tester, images: _threeImages, initialIndex: 1);
     await tester.pumpAndSettle();
