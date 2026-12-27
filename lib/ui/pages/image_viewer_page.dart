@@ -349,11 +349,16 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 
   void _animateToPage(int target) {
     if (!_page.hasClients) return;
+    // 系统关闭动画时必须直接 jumpToPage：animateToPage 传 Duration.zero 会触发
+    // DrivenScrollActivity 的 `duration > Duration.zero` 断言（release 下动画
+    // 不推进），松手后页面会停在两张图各一半的位置，不再吸附到整页。
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _page.jumpToPage(target);
+      return;
+    }
     _page.animateToPage(
       target,
-      duration: MediaQuery.maybeDisableAnimationsOf(context) ?? false
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
+      duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
     );
   }
