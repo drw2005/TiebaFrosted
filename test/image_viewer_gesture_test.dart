@@ -292,12 +292,7 @@ void main() {
     expect(controller.page, 1, reason: '松手后仍按自定义阈值翻到下一张');
   });
 
-  testWidgets('系统关闭动画时松手仍平滑吸附到整页，不会停在两图各一半', (tester) async {
-    final dispatcher = tester.binding.platformDispatcher;
-    dispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
-
+  testWidgets('系统关闭动画时松手也直接吸附到整页，不会停在两图各一半', (tester) async {
     await _pumpViewer(tester, images: _threeImages, disableAnimations: true);
     final controller = _pager(tester);
     final center = tester.getCenter(find.byType(InteractiveViewer).last);
@@ -314,12 +309,7 @@ void main() {
 
     await gesture.up();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(
-      controller.page,
-      allOf(greaterThan(0.7), lessThan(0.999)),
-      reason: '关闭动画时松手也应有短暂过渡，不要直接闪现到下一页',
-    );
+    expect(controller.page, closeTo(1, 0.001), reason: '关闭动画时立即跳到整页');
     await tester.pumpAndSettle();
     expect(controller.page, closeTo(1, 0.001));
   });
