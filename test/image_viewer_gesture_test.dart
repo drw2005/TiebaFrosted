@@ -47,6 +47,7 @@ Future<void> _pumpViewer(
   int initialIndex = 0,
   bool hasMore = false,
   bool eagerLoadMore = false,
+  bool disableAnimations = false,
   ImageBatchLoader? onLoadMore,
 }) async {
   SharedPreferences.setMockInitialValues({});
@@ -64,7 +65,10 @@ Future<void> _pumpViewer(
         child: Directionality(
           textDirection: TextDirection.ltr,
           child: MediaQuery(
-            data: const MediaQueryData(size: Size(400, 800)),
+            data: MediaQueryData(
+              size: const Size(400, 800),
+              disableAnimations: disableAnimations,
+            ),
             child: Theme(
               data: base,
               child: Navigator(
@@ -286,6 +290,28 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(controller.page, 1, reason: '松手后仍按自定义阈值翻到下一张');
+  });
+
+  testWidgets('系统关闭动画时松手也直接吸附到整页，不会停在两图各一半', (tester) async {
+    await _pumpViewer(tester, images: _threeImages, disableAnimations: true);
+    final controller = _pager(tester);
+    final center = tester.getCenter(find.byType(InteractiveViewer).last);
+
+    // 慢慢拖到 0.625 页再松手：之前这里会因 animateToPage(Duration.zero)
+    // 触发断言（release 下动画不推进），页面停在 0.625。
+    final gesture = await tester.startGesture(center);
+    for (var i = 0; i < 10; i++) {
+      await gesture.moveBy(const Offset(-25, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(controller.page, closeTo(0.625, 0.01));
+
+    await gesture.up();
+    await tester.pump();
+    expect(controller.page, closeTo(1, 0.001), reason: '关闭动画时立即跳到整页');
+    await tester.pumpAndSettle();
+    expect(controller.page, closeTo(1, 0.001));
   });
 
   testWidgets('按传入顺序连翻，初始页落在点开的那张', (tester) async {
