@@ -347,14 +347,15 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     if (wasSwiping) _animateToPage(_swipeFromIndex);
   }
 
-  /// 松手后吸附/翻页的过渡时长。即使系统关了动画也保留一小段滑动：
-  /// `PageController.animateToPage` 内部是 `AnimationController.unbounded`
-  /// （默认 `AnimationBehavior.preserve`），不会被系统「关闭动画」跳过；
-  /// 真正会出问题的是传 `Duration.zero`——`DrivenScrollActivity` 断言时长
-  /// 必须大于零，之前的写法在关闭动画的机器上直接跳到目标页，视觉上就是
-  /// 硬切。改回固定时长后，拖动跟手、松手缓动、系统关闭动画时也能平滑落页。
   void _animateToPage(int target) {
     if (!_page.hasClients) return;
+    // 系统关闭动画时必须直接 jumpToPage：animateToPage 传 Duration.zero 会触发
+    // DrivenScrollActivity 的 `duration > Duration.zero` 断言（release 下动画
+    // 不推进），松手后页面会停在两张图各一半的位置，不再吸附到整页。
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _page.jumpToPage(target);
+      return;
+    }
     _page.animateToPage(
       target,
       duration: const Duration(milliseconds: 240),
