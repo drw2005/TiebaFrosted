@@ -18,6 +18,7 @@ import 'package:tieba_frosted/data/tab_cache.dart';
 import 'package:tieba_frosted/ui/chrome.dart';
 import 'package:tieba_frosted/ui/localizations.dart';
 import 'package:tieba_frosted/ui/pages/feed_page.dart';
+import 'package:tieba_frosted/ui/pages/forum_page.dart';
 import 'package:tieba_frosted/ui/pages/image_viewer_page.dart';
 import 'package:tieba_frosted/ui/theme.dart';
 import 'package:tieba_frosted/ui/thread_images.dart';
@@ -46,6 +47,25 @@ class _FeedPreviewRepo extends TiebaRepo {
     int loadType = 1,
     int page = 1,
   }) async => threads;
+
+  @override
+  Future<ForumPageResult> getForumPage({
+    required String forumName,
+    int page = 1,
+    int loadType = 1,
+    int sortType = 0,
+    int? goodClassifyId,
+  }) async {
+    return ForumPageResult(
+      forum: const TiebaForum(id: 77, name: '图拉丁'),
+      page: const TiebaPageInfo(
+        currentPage: 1,
+        totalPage: 1,
+        hasMore: false,
+      ),
+      threads: threads,
+    );
+  }
 
   @override
   Future<ThreadPageResult> getThreadPage({
@@ -469,6 +489,194 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('4 / 4'), findsOneWidget);
+    });
+
+    testWidgets('在吧页帖子列表直接点卡片缩略图，也能连看主楼外其他楼层的图片', (
+      tester,
+    ) async {
+      TabSnapshotCache.instance.configureForTesting(() async => null);
+      addTearDown(() => TabSnapshotCache.instance.configureForTesting(null));
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final settings = FrostedSettings(prefs);
+      final db = LocalDb.inMemory();
+      final store = FrostedStore(db: db, prefs: prefs, cookies: CookieVault());
+      await store.init();
+      final api = TiebaApi(
+        device: TiebaDevice.ephemeral(),
+        credentialProvider: () => (
+          bduss: '',
+          stoken: '',
+          tbs: '',
+          uid: '',
+          zid: '',
+          webCookie: '',
+        ),
+      );
+      final mediaSaver = MediaSaver(Dio());
+
+      const h1 = '111111111111111111111111';
+      const h2 = '222222222222222222222222';
+      const h3 = '333333333333333333333333';
+      const h4 = '444444444444444444444444';
+
+      const cardImg1 = RichImageNode(
+        url: 'http://tiebapic.baidu.com/forum/w%3D580/sign=a/$h1.webp',
+        originUrl: '',
+        width: 300,
+        height: 200,
+      );
+      const cardImg2 = RichImageNode(
+        url: 'http://tiebapic.baidu.com/forum/w%3D580/sign=a/$h2.webp',
+        originUrl: '',
+        width: 300,
+        height: 200,
+      );
+      const floorImg1 = RichImageNode(
+        url: 'https://imgsa.baidu.com/forum/pic/item/$h1.jpg',
+        originUrl: 'https://imgsa.baidu.com/forum/pic/item/$h1.jpg',
+        width: 300,
+        height: 200,
+      );
+      const floorImg2 = RichImageNode(
+        url: 'https://imgsa.baidu.com/forum/pic/item/$h2.jpg',
+        originUrl: 'https://imgsa.baidu.com/forum/pic/item/$h2.jpg',
+        width: 300,
+        height: 200,
+      );
+      const floorImg3 = RichImageNode(
+        url: 'https://imgsa.baidu.com/forum/pic/item/$h3.jpg',
+        originUrl: 'https://imgsa.baidu.com/forum/pic/item/$h3.jpg',
+        width: 300,
+        height: 200,
+      );
+      const replyImg = RichImageNode(
+        url: 'https://imgsa.baidu.com/forum/pic/item/$h4.jpg',
+        originUrl: 'https://imgsa.baidu.com/forum/pic/item/$h4.jpg',
+        width: 300,
+        height: 200,
+      );
+
+      const forumThreads = [
+        TiebaThread(
+          id: 9527,
+          threadId: 9527,
+          title: '吧页多图长帖',
+          forumId: 77,
+          forumName: '图拉丁',
+          images: [cardImg1, cardImg2],
+        ),
+      ];
+
+      final repo = _FeedPreviewRepo(
+        api: api,
+        store: store,
+        settings: settings,
+        db: db,
+        mediaSaver: mediaSaver,
+        threads: forumThreads,
+        pages: const {
+          1: ThreadPageResult(
+            thread: TiebaThread(id: 9527),
+            forum: TiebaForum(id: 77, name: '图拉丁'),
+            page: TiebaPageInfo(currentPage: 1, totalPage: 2, hasMore: true),
+            firstFloorPost: TiebaPost(
+              id: 1,
+              floor: 1,
+              content: [floorImg1, floorImg2, floorImg3],
+            ),
+            posts: [
+              TiebaPost(id: 1, floor: 1, content: [floorImg1, floorImg2]),
+              TiebaPost(id: 2, floor: 2, content: [RichTextNode('纯文字回复')]),
+            ],
+          ),
+          2: ThreadPageResult(
+            thread: TiebaThread(id: 9527),
+            forum: TiebaForum(id: 77, name: '图拉丁'),
+            page: TiebaPageInfo(currentPage: 2, totalPage: 2, hasMore: false),
+            posts: [
+              TiebaPost(id: 3, floor: 3, content: [replyImg]),
+            ],
+          ),
+        },
+      );
+
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<LocalDb>.value(value: db),
+            Provider<MediaSaver>.value(value: mediaSaver),
+            Provider<TiebaRepo>.value(value: repo),
+            ChangeNotifierProvider<FrostedSettings>.value(value: settings),
+            ChangeNotifierProvider<FrostedStore>.value(value: store),
+            ChangeNotifierProvider<ChromeController>(
+              create: (_) => ChromeController(),
+            ),
+          ],
+          child: PrismApp(
+            theme: frostedTheme(
+              brightness: Brightness.light,
+              accentArgb: defaultAccent.toARGB32(),
+            ),
+            darkTheme: frostedTheme(
+              brightness: Brightness.dark,
+              accentArgb: defaultAccent.toARGB32(),
+            ),
+            localizationsDelegates: FrostedUiLocalizations.delegates,
+            supportedLocales: const [Locale('zh', 'CN')],
+            locale: const Locale('zh', 'CN'),
+            builder: (context, child) => ViewScope(
+              size: const Size(412, 915),
+              isMobile: true,
+              child: BottomInsetScope(
+                inset: 0,
+                child: child ?? const SizedBox.shrink(),
+              ),
+            ),
+            home: const ForumPage(forumName: '图拉丁'),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('吧页多图长帖'), findsOneWidget);
+
+      // 吧页列表里的卡片缩略图：不点进帖子，直接点图进入连看。
+      final firstThumb = find
+          .descendant(
+            of: find.byType(TiebaImageGrid),
+            matching: find.byType(RemoteImage),
+          )
+          .first;
+      await tester.tap(firstThumb);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byType(ImageViewerPage), findsOneWidget);
+      expect(repo.threadRequests, isNotEmpty, reason: '应后台按页拉取整帖楼层图片');
+      expect(repo.threadRequests.first.threadId, 9527);
+      expect(repo.threadRequests.first.page, 1);
+      expect(repo.threadRequests.first.recordHistory, isFalse);
+      // 卡片 2 张 + 第 1 页主楼剩余 1 张（去重前 2 张）= 3 张。
+      expect(find.text('1 / 3'), findsOneWidget);
+
+      // 滑到第 2 张时自动续拉第 2 页，补上 3 楼回复里的第 4 张图。
+      await tester.drag(
+        find.byType(InteractiveViewer).last,
+        const Offset(-300, 0),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('2 / 4'), findsOneWidget);
+      expect(repo.threadRequests.map((e) => e.page), [1, 2]);
     });
   });
 }
