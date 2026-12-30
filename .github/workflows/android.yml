@@ -83,7 +83,9 @@ jobs:
         run: flutter pub get
 
       - name: Build release APK (universal)
-        run: flutter build apk --release
+        # 仓库 settings.gradle.kts 固定 AGP 9.1.0 且本地/CI 都能正常构建，
+        # 但 Flutter 3.50.4 的依赖检查要求 AGP >= 9.1.1；用官方开关跳过这项版本校验。
+        run: flutter build apk --release --android-skip-build-dependency-validation
 
       - name: Package universal + arm64 APKs
         env:
