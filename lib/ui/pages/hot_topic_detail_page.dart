@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:provider/provider.dart';
@@ -245,11 +244,13 @@ class _HotTopicDetailPageState extends State<HotTopicDetailPage> {
                                         initialName: t.author.displayName,
                                       )
                                     : null,
-                                onImageTap: (images, index) => openImageViewer(
-                                  context,
-                                  images: images,
-                                  initialIndex: index,
-                                ),
+                                onImageTap: (images, index) =>
+                                    openThreadPreviewImages(
+                                      context,
+                                      thread: t,
+                                      images: images,
+                                      initialIndex: index,
+                                    ),
                                 onCommentTap: () => openThread(
                                   context,
                                   threadId: t.effectiveId,
