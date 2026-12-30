@@ -1,0 +1,187 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "把 APK 附加到已存在的 Release（如 v2.0.4）；留空则只产出 Actions artifact"
+        required: false
+        type: string
+  # 只在 workflow 自身变更时跑一次，验证流水线可用；日常构建走手动触发。
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.50.4"
+  ANDROID_PLATFORM_PKG: "platforms;android-37.0"
+  ANDROID_BUILD_TOOLS: "37.0.0"
+  ANDROID_NDK: "28.2.13676358"
+
+jobs:
+  build:
+    name: Build release APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate dispatch release target
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            v*) ;;
+            *) echo "release_tag 必须以 v 开头：$RELEASE_TAG" >&2; exit 1 ;;
+          esac
+          gh release view "$RELEASE_TAG" --json tagName --jq '.tagName'
+          echo "Will attach APK to existing release $RELEASE_TAG"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Show toolchain versions
+        run: |
+          flutter --version
+          java -version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "$ANDROID_PLATFORM_PKG" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK"
+
+      - name: Resolve Dart dependencies
+        run: flutter pub get
+
+      - name: Build release APK (universal)
+        run: flutter build apk --release
+
+      - name: Package universal + arm64 APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          VERSION="$(awk '/^version:/ {print $2}' pubspec.yaml)"
+          RAW="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$RAW"
+          mkdir -p dist work
+          cp "$RAW" work/universal-raw.apk
+
+          # 拆出 arm64 单包并去掉 flutter build 自带的 debug 签名，稍后用固定 keystore 重签。
+          python3 - <<'PY'
+          import zipfile
+
+          def strip(src, dst, skip_prefixes=()):
+              with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, 'w') as zout:
+                  for item in zin.infolist():
+                      name = item.filename
+                      if name.startswith('META-INF/'):
+                          base = name.rsplit('/', 1)[-1].upper()
+                          if base == 'MANIFEST.MF' or base.endswith(('.SF', '.RSA', '.DSA', '.EC')):
+                              continue
+                      if skip_prefixes and name.startswith(skip_prefixes):
+                          continue
+                      zi = zipfile.ZipInfo(name, date_time=item.date_time)
+                      zi.compress_type = item.compress_type
+                      zi.external_attr = item.external_attr
+                      zi.internal_attr = item.internal_attr
+                      zi.create_system = item.create_system
+                      zout.writestr(zi, zin.read(name))
+
+          strip('work/universal-raw.apk', 'work/universal-unsigned.apk')
+          strip('work/universal-raw.apk', 'work/arm64-unsigned.apk',
+                ('lib/armeabi-v7a/', 'lib/x86_64/'))
+          PY
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > work/debug.keystore
+          else
+            echo "::warning::未配置 ANDROID_DEBUG_KEYSTORE_BASE64，改用 runner 自动生成的 debug keystore；该证书每次构建可能不同，新包无法覆盖手机上已装的旧包。"
+            cp "$HOME/.android/debug.keystore" work/debug.keystore
+          fi
+
+          "$BT/zipalign" -P 16 -f 4 work/universal-unsigned.apk work/universal-aligned.apk
+          "$BT/zipalign" -P 16 -f 4 work/arm64-unsigned.apk work/arm64-aligned.apk
+          for kind in universal arm64; do
+            if [ "$kind" = "universal" ]; then
+              OUT="dist/TiebaFrosted-${VERSION}-release.apk"
+            else
+              OUT="dist/TiebaFrosted-${VERSION}-arm64-release.apk"
+            fi
+            "$BT/apksigner" sign \
+              --ks work/debug.keystore \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled false \
+              --v4-signing-enabled false \
+              --out "$OUT" "work/${kind}-aligned.apk"
+          done
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify APKs
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          for f in dist/*.apk; do
+            echo "=== $f ==="
+            "$BT/aapt2" dump badging "$f" | grep -E "^(package|native-code)"
+            "$BT/zipalign" -c -P 16 4 "$f"
+            echo "zipalign OK"
+            "$BT/apksigner" verify --verbose --print-certs "$f" | grep -E "Verified using v[0-9.]+ scheme|Signer #1 certificate (DN|SHA-256)|V2 Signer"
+            unzip -tq "$f" | tail -n 1
+            test "$(unzip -l "$f" | grep -c 'lib/.*/libapp.so')" -ge 1
+          done
+          sha256sum dist/*.apk | tee dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TiebaFrosted-Android-${{ env.VERSION }}
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach APK to dispatch release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" dist/*.apk dist/SHA256SUMS.txt --clobber
