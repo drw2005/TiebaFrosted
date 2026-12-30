@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -1074,8 +1073,12 @@ class _ForumPageState extends State<ForumPage> {
                     )
                   : null,
               onAgreeTap: () => _toggleAgree(idx),
-              onImageTap: (imgs, i) =>
-                  openImageViewer(context, images: imgs, initialIndex: i),
+              onImageTap: (imgs, i) => openThreadPreviewImages(
+                context,
+                thread: t,
+                images: imgs,
+                initialIndex: i,
+              ),
             );
           },
         ),
