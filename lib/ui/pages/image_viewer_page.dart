@@ -1175,6 +1175,13 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
         _dragCandidate = false;
         return;
       }
+      // 只认「向下拉」关闭（手指往下、内容跟着往下）。向上推不退出：
+      // 图片已经完整显示时，用户常上推一下确认下面还有没有内容，
+      // 以前一推就瞬间退出，翻回来还得重新点开。想退出单击图片即可。
+      if (delta.dy <= 0) {
+        _dragCandidate = false;
+        return;
+      }
       _dragging = true;
       _dragReturnAnim.stop();
     }
@@ -1212,7 +1219,8 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
       return;
     }
     final dy = _dragOffset.value.dy;
-    if (dy.abs() > 110 || _dragVelocity.abs() > 650) {
+    // 只有向下拉到阈值（或带向下速度甩出）才关闭；反过来往上甩不算。
+    if (dy > 110 || (dy > 0 && _dragVelocity > 650)) {
       Haptics.selectionClick();
       widget.onDismissed();
       return;

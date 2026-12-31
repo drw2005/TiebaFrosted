@@ -223,8 +223,17 @@ void main() {
     expect(_pager(tester).page, closeTo(0, 0.001));
   });
 
-  testWidgets('未放大时横滑翻页、上下拖关闭看图页', (tester) async {
+  testWidgets('未放大时横滑翻页、上推不退出、下拉关闭看图页', (tester) async {
     await _pumpViewer(tester);
+
+    // 图片已完整显示时向上推：不能退出，也不能翻页。
+    await tester.drag(
+      find.byType(InteractiveViewer).last,
+      const Offset(0, -260),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageViewerPage), findsOneWidget, reason: '上推不退出看图页');
+    expect(_pager(tester).page, 0);
 
     await tester.drag(
       find.byType(InteractiveViewer).last,
@@ -233,6 +242,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(_pager(tester).page, 1);
 
+    // 向下拉仍然可以关闭。
     await tester.drag(
       find.byType(InteractiveViewer).last,
       const Offset(0, 200),
