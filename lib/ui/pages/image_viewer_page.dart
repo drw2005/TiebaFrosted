@@ -701,6 +701,14 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                         child: Text(
                           _onLoaderPage
                               ? '加载中'
+                              // 总数还没定的阶段（正在补拉 / 失败待重试 / 扫了暂无新图）：
+                              // 别把临时已知张数写死成「1 / 1」误导人，用省略号表示识别中，
+                              // 拿到批次后自动变「1 / 5」。
+                              : _hasMore &&
+                                    (_loadingMore ||
+                                        _loadMoreFailed ||
+                                        _loadMoreNoImagesYet)
+                              ? '${_index + 1} / …'
                               : '${_index + 1} / ${_images.length}',
                           style: AppTextStyle.footnote
                               .of(context)
@@ -1020,6 +1028,13 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   bool _upgradeRequested = false;
   bool _autoZoomApplied = false;
 
+  /// 节点没带图片宽高（width/height 为 0）时的兜底：等图片解码出真实尺寸后
+  /// 再判断是不是长图并铺满屏宽。主楼很多超长截图接口里不给 bsize，
+  /// 没有这一步它们会被当成 aspect 为空的普通图，缩在屏幕中间一条。
+  double? _resolvedAspect;
+  ImageStream? _aspectStream;
+  ImageStreamListener? _aspectListener;
+
   /// 本张长图开场自动放大到铺满屏宽的倍率（普通图为 1.0）。
   /// 用来给 InteractiveViewer 放宽 maxScale，避免初始倍率超过上限后一捏合就跳回。
   double _autoZoomScale = 1.0;
@@ -1049,14 +1064,17 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
 
   late final bool Function(double dx) _panXProbe = _canPanHorizontally;
 
-  bool get _isLongImage => isLongImage(widget.aspect);
+  /// 当前生效的宽高比：优先用接口给的宽高，没有时用解码后量出来的真实尺寸。
+  double? get _aspect => widget.aspect ?? _resolvedAspect;
+
+  bool get _isLongImage => isLongImage(_aspect);
 
   bool _canPanHorizontally(double dx) {
     if (!_isZoomed || _viewport.isEmpty) return false;
     final scale = _transform.value.getMaxScaleOnAxis();
     final content = containedImageSize(
       viewport: _viewport,
-      aspect: widget.aspect,
+      aspect: _aspect,
     );
     if (content.isEmpty) return false;
     return canPanHorizontally(
@@ -1223,7 +1241,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     if (scale <= 1.0) return;
     final content = containedImageSize(
       viewport: viewport,
-      aspect: widget.aspect,
+      aspect: _aspect,
     );
     if (content.isEmpty) return;
     final translation = matrix.getTranslation();
@@ -1236,7 +1254,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     );
     final nextY = _panAxis(
       current: translation.y,
-      delta: delta.dy * verticalPanWeight(widget.aspect),
+      delta: delta.dy * verticalPanWeight(_aspect),
       scale: scale,
       viewportExtent: viewport.height,
       contentExtent: content.height,
@@ -1285,6 +1303,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     _zoomAnim.addListener(_tickZoom);
     _dragReturnAnim.addListener(_tickDragReturn);
     widget.onBindCanPanX(_panXProbe, attach: true);
+    _resolveAspectIfNeeded();
   }
 
   @override
@@ -1293,10 +1312,15 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     if (oldWidget.onBindCanPanX != widget.onBindCanPanX) {
       widget.onBindCanPanX(_panXProbe, attach: true);
     }
+    // 缩略图换原图后尺寸不变不用重测；只有还没量到尺寸时跟着新地址重听。
+    if (oldWidget.url != widget.url) {
+      _resolveAspectIfNeeded();
+    }
   }
 
   @override
   void dispose() {
+    _detachAspectListener();
     widget.onBindCanPanX(_panXProbe, attach: false);
     _zoomAnim.removeListener(_tickZoom);
     _dragReturnAnim.removeListener(_tickDragReturn);
@@ -1364,13 +1388,18 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   /// 顶部对齐，看得见开头；用户可继续捏合或下滑到后面。
   void _maybeAutoZoom(Size viewport) {
     if (_autoZoomApplied) return;
-    _autoZoomApplied = true;
     final scale = longImageAutoScale(
-      aspect: widget.aspect,
+      aspect: _aspect,
       viewport: viewport,
     );
     _autoZoomScale = scale;
-    if (scale <= 1.001) return;
+    if (scale <= 1.001) {
+      // 宽高未知时先别标记完成：解码出真实尺寸后 setState 会再走这里判断长图。
+      if (_aspect == null) return;
+      _autoZoomApplied = true;
+      return;
+    }
+    _autoZoomApplied = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _transform.value = Matrix4.identity()
@@ -1378,6 +1407,45 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
         ..scaleByDouble(scale, scale, 1, 1);
       _maybeUpgrade(scale);
     });
+  }
+
+  /// 接口没给宽高时，监听图片流拿到解码后的真实尺寸作兜底。
+  void _resolveAspectIfNeeded() {
+    if (widget.aspect != null || _resolvedAspect != null) return;
+    if (widget.url.trim().isEmpty) return;
+    _detachAspectListener();
+    final provider = TiebaCachedImageProvider(widget.url);
+    final stream = provider.resolve(ImageConfiguration.empty);
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (ImageInfo info, bool _) {
+        final w = info.image.width;
+        final h = info.image.height;
+        // ImageInfo 是引用计数对象，拿到尺寸后立刻释放，别把整帧图扣在 listener 里。
+        info.dispose();
+        if (identical(_aspectListener, listener)) _detachAspectListener();
+        if (!mounted || widget.aspect != null) return;
+        final aspect = aspectRatioOf(w, h);
+        if (aspect == null || aspect <= 0) return;
+        setState(() => _resolvedAspect = aspect);
+      },
+      onError: (Object _, StackTrace? _) {
+        if (identical(_aspectListener, listener)) _detachAspectListener();
+      },
+    );
+    _aspectListener = listener;
+    _aspectStream = stream;
+    stream.addListener(listener);
+  }
+
+  void _detachAspectListener() {
+    final stream = _aspectStream;
+    final listener = _aspectListener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _aspectStream = null;
+    _aspectListener = null;
   }
 
   void _onInteractionStart(ScaleStartDetails details) {
