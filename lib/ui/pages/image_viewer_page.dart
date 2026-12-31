@@ -1023,6 +1023,9 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   /// 解码量出来的真实宽高比。接口的宽高字段有时为空、有时不准（长图被报成
   /// 普通比例），一律以实际解码尺寸为准，量到后覆盖接口值重新判断长图。
   double? _resolvedAspect;
+
+  /// 解码后的真实像素宽度：用来算「文字清晰」的放大上限（像素 1:1 上屏）。
+  int? _resolvedPixelWidth;
   ImageStream? _aspectStream;
   ImageStreamListener? _aspectListener;
 
@@ -1310,8 +1313,8 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     if (oldWidget.onBindCanPanX != widget.onBindCanPanX) {
       widget.onBindCanPanX(_panXProbe, attach: true);
     }
-    // 缩略图换原图时同一张图尺寸不变，已量到就不用重听；还没量到就跟着新地址重听。
-    if (oldWidget.url != widget.url && _resolvedAspect == null) {
+    // 缩略图换原图后要重新量原图尺寸：像素宽度变了，清晰放大上限也跟着变。
+    if (oldWidget.url != widget.url) {
       _resolveAspectIfNeeded();
     }
   }
@@ -1393,7 +1396,21 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     final aspect = _aspect;
     // 完全不知道宽高：等图片解码量出真实尺寸后再判断，先别标记完成。
     if (aspect == null) return;
-    final scale = longImageAutoScale(aspect: aspect, viewport: viewport);
+    final fitWidth = longImageAutoScale(aspect: aspect, viewport: viewport);
+    var scale = fitWidth;
+    // 铺满屏宽若需要把源图拉伸上屏（物理像素超过源图宽度），字就会发虚：
+    // 自动放大封顶在源图像素 1:1 的上限，宁可左右留点边，先保证文字清晰。
+    final pixelWidth = _resolvedPixelWidth;
+    if (fitWidth > 1.001 && pixelWidth != null && pixelWidth > 0) {
+      final crisp = crispImageScaleLimit(
+        sourcePixelWidth: pixelWidth,
+        viewport: viewport,
+        aspect: aspect,
+        devicePixelRatio: MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+      );
+      if (crisp < scale) scale = crisp;
+      if (scale < 1.0) scale = 1.0;
+    }
     if (_autoZoomApplied && (scale - _autoZoomScale).abs() < 0.01) return;
     _autoZoomApplied = true;
     _autoZoomScale = scale;
@@ -1437,8 +1454,15 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
         final aspect = aspectRatioOf(w, h);
         if (aspect == null || aspect <= 0) return;
         final prev = _resolvedAspect;
-        if (prev != null && (prev - aspect).abs() < 1e-4) return;
-        setState(() => _resolvedAspect = aspect);
+        if (prev != null &&
+            (prev - aspect).abs() < 1e-4 &&
+            _resolvedPixelWidth == w) {
+          return;
+        }
+        setState(() {
+          _resolvedAspect = aspect;
+          _resolvedPixelWidth = w;
+        });
       },
       onError: (Object _, StackTrace? _) {
         if (identical(_aspectListener, listener)) _detachAspectListener();

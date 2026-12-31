@@ -341,6 +341,31 @@ void main() {
       );
     });
 
+    test('长图清晰上限按源图像素 1:1 映射屏幕物理像素计算', () {
+      const viewport = Size(400, 800);
+      // 1:15 长图 contain 后宽 53.3；源图 200 宽、dpr=2 时物理宽 106.7，
+      // 1:1 上限 = 200 / 106.7 ≈ 1.875×，而铺满屏宽要 7.5×。
+      expect(
+        crispImageScaleLimit(
+          sourcePixelWidth: 200,
+          viewport: viewport,
+          aspect: 1 / 15,
+          devicePixelRatio: 2.0,
+        ),
+        closeTo(1.875, 0.01),
+      );
+      expect(
+        crispImageScaleLimit(
+          sourcePixelWidth: 0,
+          viewport: viewport,
+          aspect: 1 / 15,
+          devicePixelRatio: 2.0,
+        ),
+        double.infinity,
+        reason: '拿不到源图像素宽时不做清晰限制',
+      );
+    });
+
     test('长图判定用高宽比 2.2 作门槛', () {
       expect(isLongImage(0.4), isTrue);
       expect(isLongImage(0.5), isFalse);

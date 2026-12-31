@@ -67,6 +67,23 @@ double longImageAutoScale({
   return (viewport.width / displayedWidth).clamp(1.0, maxScale);
 }
 
+/// 清晰放大上限：把源图宽 [sourcePixelWidth] 的像素 1:1 映射到屏幕物理像素
+/// 时允许的最大放大倍率。
+///
+/// 长图按屏宽铺满若需要超过这个倍率，就等于把位图拉伸上屏，文字会发虚；
+/// 自动放大应封顶在这里，宁可左右留点边，先保证字是清楚的。
+double crispImageScaleLimit({
+  required int sourcePixelWidth,
+  required Size viewport,
+  required double? aspect,
+  required double devicePixelRatio,
+}) {
+  if (sourcePixelWidth <= 0 || devicePixelRatio <= 0) return double.infinity;
+  final content = containedImageSize(viewport: viewport, aspect: aspect);
+  if (content.width <= 0) return double.infinity;
+  return sourcePixelWidth / (content.width * devicePixelRatio);
+}
+
 /// 图片在画布里真正占的尺寸（`BoxFit.contain`，1× 时）。
 ///
 /// 拿不到宽高比时按铺满画布处理，平移范围与旧行为一致（可以拖进留白）。
