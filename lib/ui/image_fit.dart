@@ -49,10 +49,15 @@ bool isLongImage(double? aspect) =>
 
 /// 查看器里长图的初始放大倍率：把 contain 后那条窄图撑满画布宽度，
 /// 让文字一开始就看得清；普通图维持 1.0（完整居中显示）。
+///
+/// 倍率按「屏宽 / contain 后的显示宽」实际需要计算，不设低上限：
+/// 高宽比 1:10~1:30 的超长图若封顶在 3×，仍会缩成屏幕中间一条窄图。
+/// 铺满屏宽只是把 contain 压缩掉的尺寸还原成正常的全宽显示，不会变糊；
+/// [maxScale] 只用来挡异常尺寸数据。
 double longImageAutoScale({
   required double? aspect,
   required Size viewport,
-  double maxScale = 3.0,
+  double maxScale = 64.0,
 }) {
   if (!isLongImage(aspect) || viewport.width <= 0 || viewport.height <= 0) {
     return 1.0;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show VelocityTracker, kTouchSlop;
 import 'package:flutter/services.dart';
@@ -1019,6 +1020,10 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   bool _upgradeRequested = false;
   bool _autoZoomApplied = false;
 
+  /// 本张长图开场自动放大到铺满屏宽的倍率（普通图为 1.0）。
+  /// 用来给 InteractiveViewer 放宽 maxScale，避免初始倍率超过上限后一捏合就跳回。
+  double _autoZoomScale = 1.0;
+
   /// 本张图上的手指。下拉关闭自己数指针、自己算位移，不再挂
   /// `onVerticalDrag*`：竖向捏合时那套识别器会先抢到第一根手指，导致捏合失效。
   final Set<int> _pointers = <int>{};
@@ -1364,6 +1369,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
       aspect: widget.aspect,
       viewport: viewport,
     );
+    _autoZoomScale = scale;
     if (scale <= 1.001) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1442,8 +1448,11 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
                 // 这里只负责双指缩放与焦点跟手，避免两套平移互相打架。
                 panEnabled: false,
                 minScale: 1.0,
-                // 极长的图要铺满宽度常常得超过 5×，长图单独放宽上限。
-                maxScale: _isLongImage ? 8.0 : 5.0,
+                // 超长图按屏宽自适应可能需要远大于 8 倍的初始倍率，上限要跟着放宽，
+                // 否则初始倍率超过 maxScale 后，用户一捏合就会被硬拉回上限。
+                maxScale: _isLongImage
+                    ? math.max(8.0, _autoZoomScale * 2)
+                    : 5.0,
                 onInteractionStart: _onInteractionStart,
                 onInteractionUpdate: _onInteractionUpdate,
                 onInteractionEnd: _onInteractionEnd,

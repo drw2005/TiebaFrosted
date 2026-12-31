@@ -325,7 +325,12 @@ void main() {
         1.0,
         reason: '拿不到尺寸时按普通图处理',
       );
-      // 极长图有倍率上限，避免一下糊成马赛克
+      // 默认按屏宽自适应，不再封顶在 3×：1:20 的超长图在 412×915 上需要约 9×
+      expect(
+        longImageAutoScale(aspect: 0.05, viewport: viewport),
+        closeTo(412 / (915 * 0.05), 0.01),
+      );
+      // 调用方显式传 maxScale 时仍遵守上限（异常尺寸数据兜底）
       expect(
         longImageAutoScale(
           aspect: 0.05,

@@ -373,6 +373,31 @@ void main() {
     expect(_pager(tester).page, closeTo(2, 0.001), reason: '长图放大时应能左滑看下一张');
   });
 
+  testWidgets('超长图开场按屏宽自适应铺满，不被 3 倍上限缩在屏幕中间', (tester) async {
+    const veryLong = [
+      RichImageNode(
+        url: '',
+        originUrl: 'https://example.com/very_long.jpg',
+        width: 300,
+        height: 3600,
+      ),
+    ];
+    await _pumpViewer(tester, images: veryLong);
+    await tester.pumpAndSettle();
+
+    // 1:12 的长图在 400×800 画布里 contain 后宽 800/12≈66.7，铺满屏宽需要 6×。
+    final viewer = _viewer(tester);
+    final controller = viewer.transformationController!;
+    expect(controller.value.getMaxScaleOnAxis(), closeTo(6.0, 0.001));
+    // 铺满屏宽后左边缘贴齐 0：水平平移应为 400*(1-6)/2 = -1000。
+    expect(controller.value.getTranslation().x, closeTo(-1000, 0.5));
+    // 交互上限要跟着放宽，否则一捏合就会被 maxScale 硬拉回。
+    expect(
+      viewer.maxScale,
+      greaterThanOrEqualTo(controller.value.getMaxScaleOnAxis()),
+    );
+  });
+
   testWidgets('长图进一步放大超出屏宽时，向右拖到左边缘后可继续右滑翻页', (tester) async {
     const mixed = [
       RichImageNode(url: '', originUrl: '', width: 300, height: 200),
