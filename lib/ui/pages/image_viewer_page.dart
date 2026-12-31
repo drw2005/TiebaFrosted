@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart' show kTouchSlop;
+import 'package:flutter/gestures.dart' show VelocityTracker, kTouchSlop;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
@@ -104,9 +104,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   int? _swipePointer;
   int _swipeFromIndex = 0;
   Offset _swipeStart = Offset.zero;
-  Offset? _swipeLastPosition;
-  Duration? _swipeLastTime;
-  double _swipeVelocity = 0;
+  VelocityTracker? _swipeVelocityTracker;
   double _swipeStartPixels = 0;
   bool _swiping = false;
 
@@ -264,9 +262,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     _swipeFromIndex = _index;
     _swipeStart = event.position;
     _swipeStartPixels = _page.position.pixels;
-    _swipeLastPosition = event.position;
-    _swipeLastTime = event.timeStamp;
-    _swipeVelocity = 0;
+    _swipeVelocityTracker = VelocityTracker.withKind(event.kind)
+      ..addPosition(event.timeStamp, event.position);
     _swiping = false;
   }
 
@@ -285,27 +282,21 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       if (_currentSlideCanPanX(delta.dx)) {
         _swipeStart = event.position;
         _swipeStartPixels = _page.position.pixels;
+        _swipeVelocityTracker = VelocityTracker.withKind(event.kind)
+          ..addPosition(event.timeStamp, event.position);
         return;
       }
       // 以竖向为主：交给本页的上下拖关闭或长图竖向阅读，不翻页。
       if (delta.dx.abs() <= delta.dy.abs() * 1.2) {
         _swipePointer = null;
+        _swipeVelocityTracker = null;
         return;
       }
       _swiping = true;
       _swipeFromIndex = _index;
       _swipeStartPixels = _page.position.pixels;
     }
-    final last = _swipeLastPosition;
-    final lastTime = _swipeLastTime;
-    if (last != null && lastTime != null) {
-      final elapsed = (event.timeStamp - lastTime).inMicroseconds / 1e6;
-      if (elapsed > 0.001) {
-        _swipeVelocity = (event.position.dx - last.dx) / elapsed;
-      }
-    }
-    _swipeLastPosition = event.position;
-    _swipeLastTime = event.timeStamp;
+    _swipeVelocityTracker?.addPosition(event.timeStamp, event.position);
     final position = _page.position;
     position.jumpTo(
       (_swipeStartPixels - delta.dx).clamp(
@@ -319,12 +310,18 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     _activePointers.remove(event.pointer);
     if (event.pointer != _swipePointer) return;
     final wasSwiping = _swiping;
-    final velocity = _swipeVelocity;
+    final isCancel = event is PointerCancelEvent;
+    final velocity = isCancel
+        ? 0.0
+        : (_swipeVelocityTracker?.getVelocity().pixelsPerSecond.dx ?? 0.0);
     _swipePointer = null;
     _swiping = false;
-    _swipeLastPosition = null;
-    _swipeLastTime = null;
+    _swipeVelocityTracker = null;
     if (!wasSwiping || !_page.hasClients) return;
+    if (isCancel) {
+      _animateToPage(_swipeFromIndex);
+      return;
+    }
     final metrics = _page.position;
     final width = metrics.viewportDimension;
     final deltaPages = (metrics.pixels - _swipeStartPixels) / width;
@@ -342,16 +339,16 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     final wasSwiping = _swiping;
     _swipePointer = null;
     _swiping = false;
-    _swipeLastPosition = null;
-    _swipeLastTime = null;
+    _swipeVelocityTracker = null;
     if (wasSwiping) _animateToPage(_swipeFromIndex);
   }
 
   void _animateToPage(int target) {
     if (!_page.hasClients) return;
-    // 系统关闭动画时必须直接 jumpToPage：animateToPage 传 Duration.zero 会触发
-    // DrivenScrollActivity 的 `duration > Duration.zero` 断言（release 下动画
-    // 不推进），松手后页面会停在两张图各一半的位置，不再吸附到整页。
+    // disableAnimations 下绝不能给 animateToPage 传 Duration.zero：
+    // Flutter 的 DrivenScrollActivity 构造期同步回调 _tick() 读取 late
+    // _controller 会抛 LateInitializationError（Debug 命中 assert），
+    // 导致翻页中途失败并退回底层回弹。直接走 jumpToPage 即时翻页。
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
       _page.jumpToPage(target);
       return;
@@ -463,6 +460,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     final picked = await showFrostedChoices<String>(
       context,
       title: '图片操作',
+      showActionIcons: true,
       choices: [
         const FrostedChoice(value: 'save', label: '保存到相册'),
         if (_images.length > 1)
@@ -568,11 +566,10 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
               child: PageView.builder(
                 controller: _page,
                 // 翻页手势由本页的 Listener 接管，PageView 只渲染与承接
-                // 程序化的 jumpTo / animateToPage。
+                // 程序化的 jumpTo / animateToPage；关掉 pageSnapping，避免
+                // 拖动途中每次 jumpTo 末尾的 goBallistic(0.0) 触发 PageScrollPhysics
+                // 的 50% 屏宽回弹弹簧与跟手滑动打架（issue #38-3）。
                 physics: const NeverScrollableScrollPhysics(),
-                // 关掉 PageView 自带的整页吸附：默认的 PageScrollPhysics 会叠在
-                // NeverScrollableScrollPhysics 外层，拖拽时每次 jumpTo 末尾的
-                // goBallistic 都会按它生成回弹到最近整页的弹簧，跟手指抢位置。
                 pageSnapping: false,
                 itemCount: _images.length + (_hasMore ? 1 : 0),
                 onPageChanged: (i) {

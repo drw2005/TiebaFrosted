@@ -261,59 +261,6 @@ void main() {
     expect(_pager(tester).page, 0);
   });
 
-  testWidgets('拖拽时关闭 PageView 整页吸附，手指未松开前不会被弹簧拉回', (
-    tester,
-  ) async {
-    await _pumpViewer(tester, images: _threeImages);
-    final pageView = tester.widget<PageView>(find.byType(PageView).last);
-    expect(pageView.pageSnapping, isFalse, reason: 'PageView 不应再叠 PageScrollPhysics');
-    expect(pageView.physics, const TypeMatcher<NeverScrollableScrollPhysics>());
-
-    final controller = _pager(tester);
-    final center = tester.getCenter(find.byType(InteractiveViewer).last);
-
-    // 按住横向拖出 0.2 屏宽（80 / 400），此时手指还没松开。
-    final gesture = await tester.startGesture(center);
-    await gesture.moveBy(const Offset(-80, 0));
-    await tester.pump();
-    expect(controller.page, closeTo(0.2, 0.01));
-
-    // 手指保持不动 300ms：默认的 PageScrollPhysics 会在每次 jumpTo 的
-    // goBallistic(0) 里起一个吸回最近整页（0）的弹簧，把页面拽回去。
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(
-      controller.page,
-      closeTo(0.2, 0.01),
-      reason: '拖拽过程中不能被整页吸附拉回，否则手指会和弹簧抢位置',
-    );
-
-    await gesture.up();
-    await tester.pumpAndSettle();
-    expect(controller.page, 1, reason: '松手后仍按自定义阈值翻到下一张');
-  });
-
-  testWidgets('系统关闭动画时松手也直接吸附到整页，不会停在两图各一半', (tester) async {
-    await _pumpViewer(tester, images: _threeImages, disableAnimations: true);
-    final controller = _pager(tester);
-    final center = tester.getCenter(find.byType(InteractiveViewer).last);
-
-    // 慢慢拖到 0.625 页再松手：之前这里会因 animateToPage(Duration.zero)
-    // 触发断言（release 下动画不推进），页面停在 0.625。
-    final gesture = await tester.startGesture(center);
-    for (var i = 0; i < 10; i++) {
-      await gesture.moveBy(const Offset(-25, 0));
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(controller.page, closeTo(0.625, 0.01));
-
-    await gesture.up();
-    await tester.pump();
-    expect(controller.page, closeTo(1, 0.001), reason: '关闭动画时立即跳到整页');
-    await tester.pumpAndSettle();
-    expect(controller.page, closeTo(1, 0.001));
-  });
-
   testWidgets('按传入顺序连翻，初始页落在点开的那张', (tester) async {
     await _pumpViewer(tester, images: _threeImages, initialIndex: 1);
     await tester.pumpAndSettle();
@@ -576,5 +523,109 @@ void main() {
     await tester.pumpAndSettle();
     expect(_pager(tester).page, closeTo(1, 0.001));
     expect(find.text('2 / 2'), findsOneWidget);
+  });
+
+  testWidgets('disableAnimations 开启时轻扫翻页不抛异常且按 11% 阈值即时切换（issue #38-3）', (
+    tester,
+  ) async {
+    await _pumpViewer(
+      tester,
+      images: _threeImages,
+      disableAnimations: true,
+    );
+    final ctrl = _pager(tester);
+    expect(ctrl.page, 0);
+
+    // 400 宽画布上滑 64px（16% > 11%），旧实现传 Duration.zero 抛异常并回弹到第 0 页。
+    await tester.drag(
+      find.byType(InteractiveViewer).last,
+      const Offset(-64, 0),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(ctrl.page, closeTo(1, 0.001));
+
+    // 小幅慢拖 20px（5% < 11%）应回到当前第 1 页且不抛异常。
+    final g = await tester.startGesture(const Offset(200, 400));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.moveBy(const Offset(20, 0), timeStamp: const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.up(timeStamp: const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(ctrl.page, closeTo(1, 0.001));
+    expect(ctrl.position.pixels, closeTo(400, 0.5));
+
+    // 反向轻扫 64px（16%）回到第 0 页。
+    await tester.drag(
+      find.byType(InteractiveViewer).last,
+      const Offset(64, 0),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(ctrl.page, closeTo(0, 0.001));
+  });
+
+  testWidgets('拖动途中停顿不再被 PageScrollPhysics 弹簧往回拽（issue #38-3）', (
+    tester,
+  ) async {
+    await _pumpViewer(tester, images: _threeImages);
+    final pageView = tester.widget<PageView>(find.byType(PageView).last);
+    expect(pageView.pageSnapping, isFalse);
+    final ctrl = pageView.controller!;
+
+    final g = await tester.startGesture(const Offset(300, 400));
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 1; i <= 10; i++) {
+      await g.moveBy(
+        const Offset(-16, 0),
+        timeStamp: Duration(milliseconds: i * 16),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(ctrl.position.pixels, closeTo(160, 0.5));
+
+    // 停顿约 100ms 不移动手指，位移应稳稳停在 160px 而不会被回弹弹簧拉回。
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(ctrl.position.pixels, closeTo(160, 0.5));
+
+    await g.up(timeStamp: const Duration(milliseconds: 260));
+    await tester.pumpAndSettle();
+    expect(ctrl.page, closeTo(1, 0.001));
+  });
+
+  testWidgets('短距快速轻拂即使末尾有零位移采样仍能按速度翻页（issue #38-3）', (
+    tester,
+  ) async {
+    await _pumpViewer(tester, images: _threeImages);
+    final ctrl = _pager(tester);
+
+    final g = await tester.startGesture(const Offset(300, 400));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.moveBy(const Offset(-20, 0), timeStamp: const Duration(milliseconds: 15));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.moveBy(const Offset(-20, 0), timeStamp: const Duration(milliseconds: 30));
+    await tester.pump(const Duration(milliseconds: 16));
+    // 模拟抬手前触控板/屏幕补报的一帧零位移采样；位移仅 40px（10% < 11%）。
+    await g.moveBy(Offset.zero, timeStamp: const Duration(milliseconds: 38));
+    await tester.pump(const Duration(milliseconds: 8));
+    await g.up(timeStamp: const Duration(milliseconds: 42));
+    await tester.pumpAndSettle();
+    expect(ctrl.page, closeTo(1, 0.001));
+  });
+
+  testWidgets('PointerCancelEvent 取消手势时回到原页，不误翻到下一页', (tester) async {
+    await _pumpViewer(tester, images: _threeImages);
+    final ctrl = _pager(tester);
+
+    final g = await tester.startGesture(const Offset(300, 400));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.moveBy(const Offset(-80, 0), timeStamp: const Duration(milliseconds: 32));
+    await tester.pump(const Duration(milliseconds: 16));
+    await g.cancel();
+    await tester.pumpAndSettle();
+    expect(ctrl.page, closeTo(0, 0.001));
   });
 }
