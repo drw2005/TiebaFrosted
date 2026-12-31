@@ -1109,6 +1109,9 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
       _panLastPosition = event.position;
       _edgeOverscroll = Offset.zero;
       _panMode = _ZoomPanMode.undecided;
+      _dragVelocity = 0;
+      _lastMovePosition = event.position;
+      _lastMoveTime = event.timeStamp;
       _dragReturnAnim.stop();
       _zoomAnim.stop();
       return;
@@ -1143,14 +1146,22 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
           return;
         }
         _panMode = _ZoomPanMode.panning;
-        _panLastPosition = event.position;
-        _panBy(total);
-        return;
+        // 从按下点开始算第一步，起步那段下拉/平移量也要跟手、不被吞掉。
+        _panLastPosition = _panStart;
       }
       final last = _panLastPosition;
       _panLastPosition = event.position;
       if (last != null) {
         final step = event.position - last;
+        final lastTime = _lastMoveTime;
+        if (lastTime != null) {
+          final elapsed = (event.timeStamp - lastTime).inMicroseconds / 1e6;
+          if (elapsed > 0.001) {
+            _dragVelocity = (event.position.dy - last.dy) / elapsed;
+          }
+        }
+        _lastMovePosition = event.position;
+        _lastMoveTime = event.timeStamp;
         if (!_canPanHorizontally(step.dx)) {
           _edgeOverscroll += step;
           if (_edgeOverscroll.distance >= 12 &&
@@ -1161,7 +1172,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
         } else {
           _edgeOverscroll = Offset.zero;
         }
-        _panBy(step);
+        _applyZoomedDrag(step);
       }
       return;
     }
@@ -1203,9 +1214,25 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     final pointer = event.pointer;
     setState(() => _pointers.remove(pointer));
     if (pointer == _panPointer) {
+      final pulled = _dragOffset.value.dy;
       _panPointer = null;
       _panLastPosition = null;
       _panMode = _ZoomPanMode.none;
+      _lastMovePosition = null;
+      _lastMoveTime = null;
+      if (pulled > 0) {
+        // 长图（或放大图）到顶后继续下拉的松手判定，与普通图同一套阈值：
+        // 超过距离或带向下速度就关闭，否则弹回原位。
+        if (event is PointerCancelEvent) {
+          _springDragBack();
+        } else if (pulled > 110 || _dragVelocity > 650) {
+          Haptics.selectionClick();
+          widget.onDismissed();
+          return;
+        } else {
+          _springDragBack();
+        }
+      }
     }
     if (pointer != _dragPointer) return;
     _dragPointer = null;
@@ -1238,6 +1265,51 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     _lastMovePosition = null;
     _lastMoveTime = null;
     if (_dragOffset.value != Offset.zero) _springDragBack();
+  }
+
+  /// 放大态单指拖动：正常是平移图片；图片已经在顶端（继续往下拉也没法再移）时，
+  /// 被边界挡住的下拉量转成跟手下拉（和普通图一样跟手、背景变淡），
+  /// 松手超过阈值即可关闭看图页。
+  void _applyZoomedDrag(Offset step) {
+    // 只有纵向真的超出屏高（长图 / 深度放大后内容比屏高）才有可能「到顶」；
+    // 内容本来就在一屏内的放大图继续锁居中，不参与下拉关闭。
+    var overflowsY = false;
+    final content = containedImageSize(viewport: _viewport, aspect: _aspect);
+    if (!content.isEmpty && _viewport.height > 0) {
+      final scale = _transform.value.getMaxScaleOnAxis();
+      overflowsY = content.height * scale > _viewport.height + 0.5;
+    }
+    if (_dragOffset.value.dy > 0) {
+      // 已进入下拉跟手：继续往下拉累积位移，往回推先把下拉量收回去。
+      final next = _dragOffset.value.dy + step.dy;
+      if (next > 0) {
+        _dragOffset.value = Offset(0, next);
+        widget.onDismissProgress(_alphaForOffset(_dragOffset.value));
+      } else {
+        _dragOffset.value = Offset.zero;
+        widget.onDismissProgress(1.0);
+        if (next < 0) _panBy(Offset(step.dx, next));
+      }
+      return;
+    }
+    if (step.dy > 0) {
+      final beforeY = _transform.value.getTranslation().y;
+      _panBy(step);
+      if (!overflowsY) return;
+      final movedY = _transform.value.getTranslation().y - beforeY;
+      final weight = verticalPanWeight(_aspect);
+      final leftover = step.dy * weight - movedY;
+      if (leftover > 0.5) {
+        // 被顶边挡住的那部分按手指 1:1 转成跟手下拉，权重放大的部分不叠进去。
+        final pull = leftover / weight;
+        if (pull > 0) {
+          _dragOffset.value = Offset(0, pull);
+          widget.onDismissProgress(_alphaForOffset(_dragOffset.value));
+        }
+      }
+      return;
+    }
+    _panBy(step);
   }
 
   /// 放大态的单指平移：只允许把图片内容拖到画布内，拖不进上下 / 左右留白；

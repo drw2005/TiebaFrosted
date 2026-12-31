@@ -251,6 +251,38 @@ void main() {
     expect(find.byType(ImageViewerPage), findsNothing);
   });
 
+  testWidgets('超出屏幕的长图到顶后向下拉也能跟手，超过阈值关闭、未超过回弹不退出', (tester) async {
+    await _pumpViewer(tester, images: _longImages);
+    await tester.pumpAndSettle();
+    expect(
+      _viewer(tester).transformationController!.value.getMaxScaleOnAxis(),
+      closeTo(3.0, 0.01),
+      reason: '长图默认已放大，处于放大态平移模式',
+    );
+
+    // 小幅下拉 60px：跟手下移后松手弹回原位，不退出。
+    final g = await tester.startGesture(const Offset(200, 300));
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var i = 1; i <= 4; i++) {
+      await g.moveBy(
+        const Offset(0, 15),
+        timeStamp: Duration(milliseconds: 30 * i),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up(timeStamp: const Duration(milliseconds: 160));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageViewerPage), findsOneWidget, reason: '未超过阈值回弹不退出');
+
+    // 向下拉 220px：超过阈值关闭。
+    await tester.drag(
+      find.byType(InteractiveViewer).last,
+      const Offset(0, 220),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageViewerPage), findsNothing, reason: '长图到顶下拉超过阈值应关闭');
+  });
+
   testWidgets('轻扫约六分之一屏宽即可翻到下一张（issue #38-3）', (tester) async {
     await _pumpViewer(tester, images: _threeImages);
     expect(_pager(tester).page, 0);
