@@ -653,38 +653,4 @@ void main() {
     await tester.pumpAndSettle();
     expect(ctrl.page, closeTo(0, 0.001));
   });
-
-  testWidgets('后台补齐整帖图片期间角标显示识别中，补齐后不翻页也立即刷新为总数', (tester) async {
-    final pending = Completer<({List<RichImageNode> images, bool hasMore})>();
-    const seed = RichImageNode(
-      url: '',
-      originUrl: 'https://example.com/main.jpg',
-      width: 300,
-      height: 200,
-    );
-    await _pumpViewer(
-      tester,
-      images: const [seed],
-      hasMore: true,
-      eagerLoadMore: true,
-      onLoadMore: () => pending.future,
-    );
-    await tester.pump();
-    expect(find.text('1 / …'), findsOneWidget, reason: '还不知道总数时不能写死 1 / 1');
-    expect(find.text('1 / 1'), findsNothing);
-
-    pending.complete((
-      images: const [
-        RichImageNode(url: '', originUrl: '', width: 300, height: 200),
-        RichImageNode(url: '', originUrl: '', width: 300, height: 200),
-        RichImageNode(url: '', originUrl: '', width: 300, height: 200),
-        RichImageNode(url: '', originUrl: '', width: 300, height: 200),
-      ],
-      hasMore: false,
-    ));
-    await tester.pumpAndSettle();
-    expect(find.text('1 / 5'), findsOneWidget, reason: '不翻页也要立刻显示识别到的总数');
-    expect(_pager(tester).page, closeTo(0, 0.001));
-  });
-
 }

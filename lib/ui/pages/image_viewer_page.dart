@@ -701,14 +701,6 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                         child: Text(
                           _onLoaderPage
                               ? '加载中'
-                              // 总数还没定的阶段（正在补拉 / 失败待重试 / 扫了暂无新图）：
-                              // 别把临时已知张数写死成「1 / 1」误导人，用省略号表示识别中，
-                              // 拿到批次后自动变「1 / 5」。
-                              : _hasMore &&
-                                    (_loadingMore ||
-                                        _loadMoreFailed ||
-                                        _loadMoreNoImagesYet)
-                              ? '${_index + 1} / …'
                               : '${_index + 1} / ${_images.length}',
                           style: AppTextStyle.footnote
                               .of(context)
@@ -1028,9 +1020,8 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   bool _upgradeRequested = false;
   bool _autoZoomApplied = false;
 
-  /// 节点没带图片宽高（width/height 为 0）时的兜底：等图片解码出真实尺寸后
-  /// 再判断是不是长图并铺满屏宽。主楼很多超长截图接口里不给 bsize，
-  /// 没有这一步它们会被当成 aspect 为空的普通图，缩在屏幕中间一条。
+  /// 解码量出来的真实宽高比。接口的宽高字段有时为空、有时不准（长图被报成
+  /// 普通比例），一律以实际解码尺寸为准，量到后覆盖接口值重新判断长图。
   double? _resolvedAspect;
   ImageStream? _aspectStream;
   ImageStreamListener? _aspectListener;
@@ -1038,6 +1029,12 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   /// 本张长图开场自动放大到铺满屏宽的倍率（普通图为 1.0）。
   /// 用来给 InteractiveViewer 放宽 maxScale，避免初始倍率超过上限后一捏合就跳回。
   double _autoZoomScale = 1.0;
+
+  /// 最近一次真正写进 transform 的自动放大倍率（用于尺寸修正后还原）。
+  double _appliedAutoZoom = 1.0;
+
+  /// 用户一旦碰过屏幕（点按 / 拖动 / 捏合），就不再让后台量到的尺寸改动缩放。
+  bool _autoZoomLocked = false;
 
   /// 本张图上的手指。下拉关闭自己数指针、自己算位移，不再挂
   /// `onVerticalDrag*`：竖向捏合时那套识别器会先抢到第一根手指，导致捏合失效。
@@ -1064,8 +1061,8 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
 
   late final bool Function(double dx) _panXProbe = _canPanHorizontally;
 
-  /// 当前生效的宽高比：优先用接口给的宽高，没有时用解码后量出来的真实尺寸。
-  double? get _aspect => widget.aspect ?? _resolvedAspect;
+  /// 当前生效的宽高比：解码出的真实尺寸优先，接口宽高只作图片解码完成前的初值。
+  double? get _aspect => _resolvedAspect ?? widget.aspect;
 
   bool get _isLongImage => isLongImage(_aspect);
 
@@ -1087,6 +1084,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    _autoZoomLocked = true;
     setState(() => _pointers.add(event.pointer));
     if (_pointers.length > 1) {
       _cancelDismissDrag();
@@ -1312,8 +1310,8 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     if (oldWidget.onBindCanPanX != widget.onBindCanPanX) {
       widget.onBindCanPanX(_panXProbe, attach: true);
     }
-    // 缩略图换原图后尺寸不变不用重测；只有还没量到尺寸时跟着新地址重听。
-    if (oldWidget.url != widget.url) {
+    // 缩略图换原图时同一张图尺寸不变，已量到就不用重听；还没量到就跟着新地址重听。
+    if (oldWidget.url != widget.url && _resolvedAspect == null) {
       _resolveAspectIfNeeded();
     }
   }
@@ -1349,6 +1347,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
       (1.0 - (offset.dy.abs() / 320.0)).clamp(0.15, 1.0);
 
   void _handleDoubleTap() {
+    _autoZoomLocked = true;
     final Matrix4 target;
     if (_isZoomed) {
       target = Matrix4.identity();
@@ -1386,22 +1385,32 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
 
   /// 长图开场就撑满宽度：contain 之后只剩细细一条，不放大根本看不清内容。
   /// 顶部对齐，看得见开头；用户可继续捏合或下滑到后面。
+  ///
+  /// 因为接口宽高可能为空或不准，这个函数会在解码拿到真实尺寸后被再次调用：
+  /// 倍率变了就按新倍率重新铺满；之前按不准确尺寸放过大的，会还原成 1x。
   void _maybeAutoZoom(Size viewport) {
-    if (_autoZoomApplied) return;
-    final scale = longImageAutoScale(
-      aspect: _aspect,
-      viewport: viewport,
-    );
+    if (_autoZoomLocked) return;
+    final aspect = _aspect;
+    // 完全不知道宽高：等图片解码量出真实尺寸后再判断，先别标记完成。
+    if (aspect == null) return;
+    final scale = longImageAutoScale(aspect: aspect, viewport: viewport);
+    if (_autoZoomApplied && (scale - _autoZoomScale).abs() < 0.01) return;
+    _autoZoomApplied = true;
     _autoZoomScale = scale;
     if (scale <= 1.001) {
-      // 宽高未知时先别标记完成：解码出真实尺寸后 setState 会再走这里判断长图。
-      if (_aspect == null) return;
-      _autoZoomApplied = true;
+      // 真实尺寸其实不是长图，但之前按接口的错误宽高放大过：恢复原始大小。
+      if (_appliedAutoZoom > 1.001) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _autoZoomLocked) return;
+          _appliedAutoZoom = 1.0;
+          _transform.value = Matrix4.identity();
+        });
+      }
       return;
     }
-    _autoZoomApplied = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _autoZoomLocked) return;
+      _appliedAutoZoom = scale;
       _transform.value = Matrix4.identity()
         ..translateByDouble(viewport.width * (1 - scale) / 2, 0, 0, 1)
         ..scaleByDouble(scale, scale, 1, 1);
@@ -1409,9 +1418,9 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
     });
   }
 
-  /// 接口没给宽高时，监听图片流拿到解码后的真实尺寸作兜底。
+  /// 监听图片流拿解码后的真实像素尺寸：接口没给宽高、或给的宽高不准时，
+  /// 都靠这里的真实比例决定要不要按屏宽铺满。
   void _resolveAspectIfNeeded() {
-    if (widget.aspect != null || _resolvedAspect != null) return;
     if (widget.url.trim().isEmpty) return;
     _detachAspectListener();
     final provider = TiebaCachedImageProvider(widget.url);
@@ -1424,9 +1433,11 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
         // ImageInfo 是引用计数对象，拿到尺寸后立刻释放，别把整帧图扣在 listener 里。
         info.dispose();
         if (identical(_aspectListener, listener)) _detachAspectListener();
-        if (!mounted || widget.aspect != null) return;
+        if (!mounted) return;
         final aspect = aspectRatioOf(w, h);
         if (aspect == null || aspect <= 0) return;
+        final prev = _resolvedAspect;
+        if (prev != null && (prev - aspect).abs() < 1e-4) return;
         setState(() => _resolvedAspect = aspect);
       },
       onError: (Object _, StackTrace? _) {
@@ -1449,6 +1460,7 @@ class _ZoomableImageSlideState extends State<_ZoomableImageSlide>
   }
 
   void _onInteractionStart(ScaleStartDetails details) {
+    _autoZoomLocked = true;
     // 1x 下 pan 已关闭，收到多指手势基本就是双指缩放：先把翻页锁住，
     // 免得 PageView 在第二根手指落下前把第一根手指抢走。
     if (details.pointerCount >= 2) {
